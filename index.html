@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bloxfree — sky meadow</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; overflow: hidden; background: #9be3ff; color: #26364c;
+      font-family: system-ui, sans-serif }
+    canvas { display: block; width: 100vw; height: 100vh }
+    #hud { position: fixed; inset: 0; pointer-events: none }
+    #brand { position: absolute; top: 20px; left: 24px; color: white;
+      font-size: 24px; font-weight: 1000; letter-spacing: -1px;
+      text-shadow: 0 2px 8px #337b9666 }
+    #brand span { color: #e3ff76 }
+    #status { position: absolute; top: 24px; right: 24px; background: #fffD;
+      padding: 9px 15px; border-radius: 30px; font: 12px monospace }
+    #help { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+      background: #26364ce0; color: white; padding: 10px 14px; border-radius: 8px;
+      font: 11px monospace; white-space: nowrap }
+    #crosshair { position: absolute; left: 50%; top: 50%; color: white;
+      font: 22px monospace; text-shadow: 0 1px 4px #26364c; transform: translate(-50%,-50%) }
+    #overlay { position: fixed; inset: 0; display: grid; place-items: center;
+      background: #7ac7e255 }
+    #overlay.hidden { display: none }
+    .panel { width: min(440px, calc(100% - 32px)); padding: 32px;
+      background: #fff9ed; border: 1px solid white; border-radius: 18px;
+      box-shadow: 0 20px 70px #24587844 }
+    .eyebrow { font: 11px monospace; letter-spacing: 2px; color: #8494a7 }
+    h1 { margin: 10px 0; font-size: 52px; line-height: 1; letter-spacing: -4px }
+    h1 span { color: #53bd98 }
+    p { color: #718096; font-size: 14px; line-height: 1.55 }
+    button { margin-top: 8px; border: 0; border-radius: 10px; padding: 14px 20px;
+      background: #dfff73; color: #26364c; font: 800 15px system-ui; cursor: pointer }
+    .controls { margin-top: 22px; padding-top: 17px; border-top: 1px solid #e7e1d4;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 12px; color: #718096; font-size: 12px }
+    kbd { display: inline-block; padding: 4px 6px; background: white; border: 1px solid #d8dfe4;
+      border-bottom-width: 3px; border-radius: 5px; color: #41516a; font: 10px monospace }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="brand">blox<span>free</span></div>
+    <div id="status">SKY MEADOW · BLOCKS <b id="count">012</b></div>
+    <div id="crosshair">+</div>
+    <div id="help">WASD MOVE · SPACE JUMP · CLICK PLACE · RIGHT CLICK BREAK · ESC PAUSE</div>
+  </div>
+  <div id="overlay">
+    <div class="panel">
+      <div class="eyebrow" id="eyebrow">A LITTLE PLACE TO WANDER</div>
+      <h1 id="title">blox<span>free</span></h1>
+      <p id="desc">Explore a floating island, build with blocks, and hop across the sky to the garden.</p>
+      <button id="play">Play the world →</button>
+      <div class="controls">
+        <div><kbd>W A S D</kbd> move around</div><div><kbd>SPACE</kbd> jump</div>
+        <div><kbd>CLICK</kbd> place a block</div><div><kbd>RIGHT CLICK</kbd> break a block</div>
+        <div><kbd>MOUSE</kbd> look around</div><div><kbd>ESC</kbd> pause / resume</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.164.1/build/three.module.js" } }
+  </script>
+  <script type="module">
+    import * as THREE from "three";
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    document.body.prepend(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#9be3ff");
+    scene.fog = new THREE.Fog("#bcecff", 42, 100);
+
+    const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, .08, 140);
+    camera.rotation.order = "YXZ";
+
+    scene.add(new THREE.HemisphereLight("#effaff", "#789265", 2));
+    const sun = new THREE.DirectionalLight("#fff2ce", 3);
+    sun.position.set(-16, 28, 12);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = sun.shadow.camera.bottom = -35;
+    sun.shadow.camera.right = sun.shadow.camera.top = 35;
+    scene.add(sun);
+
+    const material = color => new THREE.MeshStandardMaterial({ color, roughness: .9 });
+    const grass = [material("#8bcb63"), material("#9bd275"), material("#78ba58")];
+    const stone = material("#8297a8"), darkStone = material("#718596");
+    const wood = material("#a47750"), leaves = [material("#58b481"), material("#79c896"), material("#4ca573")];
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const world = new THREE.Group();
+    scene.add(world);
+    const colliders = [], editable = [];
+    let blocks = 12;
+
+    function cube(x, y, z, mat, { solid = true, canBreak = false, scale } = {}) {
+      const mesh = new THREE.Mesh(box, mat);
+      mesh.position.set(x, y, z);
+      if (scale) mesh.scale.set(...scale);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      world.add(mesh);
+      if (solid) colliders.push(mesh);
+      if (canBreak) editable.push(mesh);
+      return mesh;
+    }
+
+    // The main floating island.
+    for (let x = -7; x <= 7; x++) for (let z = -7; z <= 7; z++) {
+      const distance = Math.hypot(x / 1.05, z / .95);
+      if (distance > 7.15) continue;
+      const top = cube(x, -.5, z, grass[Math.abs(x * 7 + z * 13) % 3], { canBreak: true });
+      cube(x, -1.35, z, distance > 6.35 ? darkStone : stone);
+      if (distance < 6 && (x * 19 + z * 37 + 200) % 11 === 0)
+        cube(x, -.01, z, grass[1], { solid: false, scale: [.4, .08, .4] });
+    }
+
+    // Blocky trees and tiny flowers.
+    function tree(x, z, s = 1) {
+      for (let y = 0; y < 3; y++) cube(x, .1 + y * .8 * s, z, wood);
+      for (const [dx, dy, dz, size, color] of [
+        [0, 2.5, 0, 1.4, 0], [0, 3.4, 0, 1.15, 1], [.6, 2.9, .2, 1, 2],
+        [-.6, 2.9, -.2, 1, 1], [0, 4, 0, .78, 0]
+      ]) cube(x + dx * s, dy * s, z + dz * s, leaves[color],
+        { solid: false, scale: [size * s, 1.1 * s, size * s] });
+    }
+    tree(-4, -3); tree(4, 2, .85); tree(-5, 3, .72); tree(2, 4, .78);
+    for (const [x, z] of [[-5, 0], [5, -1], [-2, -5], [5, 4], [-5, -4]]) {
+      cube(x, -.29, z, material("#559c69"), { solid: false, scale: [.09, .34, .09] });
+      cube(x, -.06, z, material("#ff8eb8"), { solid: false, scale: [.25, .15, .25] });
+    }
+
+    // Bright stepping stones lead north toward the finish garden.
+    const platforms = [
+      [0, .35, -9,  2.5], [1.3, 1.15, -12, 1.7], [-.6, 1.95, -15, 1.7],
+      [1.2, 2.75, -18, 1.65], [-.6, 3.55, -21, 1.8], [.6, 4.35, -24, 2.1]
+    ];
+    const colors = ["#ffdc73", "#f595ba", "#83d6c1", "#b4a3ed", "#ffb17d", "#fff0a8"];
+    platforms.forEach(([x, y, z, size], i) => {
+      const top = new THREE.Mesh(new THREE.BoxGeometry(size, .65, size), material(colors[i]));
+      top.position.set(x, y, z);
+      top.castShadow = top.receiveShadow = true;
+      world.add(top);
+      colliders.push(top);
+      const base = cube(x, y - .53, z, stone);
+    });
+    // Little flag at the finish.
+    cube(.6, 5.65, -24, wood, { solid: false, scale: [.1, 2.2, .1] });
+    cube(1, 6.25, -24, material("#ff8eb8"), { solid: false, scale: [.8, .42, .12] });
+
+    const start = new THREE.Vector3(0, 0, 2);
+    const player = { pos: start.clone(), vel: new THREE.Vector3(), yaw: 0, pitch: 0, grounded: false };
+    const keys = {};
+    let started = false, locked = false, finished = false;
+    const overlay = document.querySelector("#overlay");
+
+    function showScreen(kind) {
+      overlay.classList.remove("hidden");
+      document.exitPointerLock?.();
+      const title = document.querySelector("#title");
+      const desc = document.querySelector("#desc");
+      const eyebrow = document.querySelector("#eyebrow");
+      const button = document.querySelector("#play");
+      if (kind === "fall") {
+        eyebrow.textContent = "THAT WAS A LONG WAY DOWN";
+        title.innerHTML = 'Back to <span>base?</span>';
+        desc.textContent = "The sky is big and the platforms are small. Your island is still right where you left it.";
+        button.textContent = "Back to the island ↗";
+      } else if (kind === "win") {
+        eyebrow.textContent = "YOU MADE IT";
+        title.innerHTML = 'Sky <span>sprout!</span>';
+        desc.textContent = "You hopped all the way to the garden. The clouds say you did a lovely job.";
+        button.textContent = "Wander some more ↗";
+      } else if (kind === "pause") {
+        eyebrow.textContent = "TAKE YOUR TIME";
+        title.innerHTML = 'World <span>paused</span>';
+        desc.textContent = "Your little island will wait right here for you.";
+        button.textContent = "Back to wandering →";
+      }
+    }
+
+    function begin() {
+      if (!started) started = true;
+      finished = false;
+      overlay.classList.add("hidden");
+      renderer.domElement.requestPointerLock();
+    }
+    document.querySelector("#play").addEventListener("click", begin);
+
+    document.addEventListener("pointerlockchange", () => {
+      locked = document.pointerLockElement === renderer.domElement;
+      if (!locked && started && !overlay.classList.contains("hidden") === false && !finished)
+        showScreen("pause");
+    });
+    document.addEventListener("mousemove", e => {
+      if (!locked) return;
+      player.yaw -= e.movementX * .0022;
+      player.pitch = THREE.MathUtils.clamp(player.pitch - e.movementY * .0022, -1.4, 1.4);
+    });
+    document.addEventListener("keydown", e => {
+      keys[e.code] = true;
+      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code))
+        e.preventDefault();
+      if (e.code === "Space" && player.grounded && locked) player.vel.y = 8.4;
+    });
+    document.addEventListener("keyup", e => keys[e.code] = false);
+
+    const raycaster = new THREE.Raycaster();
+    function editBlock(place) {
+      if (!locked) return;
+      camera.position.set(player.pos.x, player.pos.y + 1.62, player.pos.z);
+      camera.rotation.set(player.pitch, player.yaw, 0, "YXZ");
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const hits = raycaster.intersectObjects(place ? colliders : editable);
+      if (!hits.length || hits[0].distance > 5) return;
+      const hit = hits[0];
+      if (place) {
+        if (blocks <= 0) return;
+        const target = hit.object.position.clone().add(hit.face.normal);
+        target.set(Math.round(target.x), Math.round(target.y), Math.round(target.z));
+        if (target.distanceTo(player.pos) < 1.3) return;
+        const placed = new THREE.Mesh(box, material("#98cd70"));
+        placed.position.copy(target);
+        placed.castShadow = placed.receiveShadow = true;
+        world.add(placed);
+        colliders.push(placed);
+        editable.push(placed);
+        blocks--;
+      } else {
+        const object = hit.object;
+        const ci = colliders.indexOf(object), ei = editable.indexOf(object);
+        if (ei < 0) return;
+        world.remove(object);
+        if (ci >= 0) colliders.splice(ci, 1);
+        editable.splice(ei, 1);
+        blocks++;
+      }
+      document.querySelector("#count").textContent = String(blocks).padStart(3, "0");
+    }
+    renderer.domElement.addEventListener("mousedown", e => {
+      if (e.button === 0) editBlock(true);
+      if (e.button === 2) editBlock(false);
+    });
+    renderer.domElement.addEventListener("contextmenu", e => e.preventDefault());
+
+    // Resolve the player against block faces, including landings on platforms.
+    function boxAt(pos) {
+      return new THREE.Box3(
+        new THREE.Vector3(pos.x - .3, pos.y, pos.z - .3),
+        new THREE.Vector3(pos.x + .3, pos.y + 1.8, pos.z + .3)
+      );
+    }
+    function reset() {
+      player.pos.copy(start);
+      player.vel.set(0, 0, 0);
+      player.yaw = player.pitch = 0;
+    }
+
+    let last = performance.now();
+    function frame(now) {
+      requestAnimationFrame(frame);
+      const dt = Math.min((now - last) / 1000, .04);
+      last = now;
+
+      if (locked) {
+        const forward = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+        const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+        const wish = new THREE.Vector3();
+        if (keys.KeyW) wish.add(forward);
+        if (keys.KeyS) wish.sub(forward);
+        if (keys.KeyD) wish.add(right);
+        if (keys.KeyA) wish.sub(right);
+        if (wish.lengthSq()) wish.normalize();
+
+        player.vel.x = THREE.MathUtils.damp(player.vel.x, wish.x * 6, 13, dt);
+        player.vel.z = THREE.MathUtils.damp(player.vel.z, wish.z * 6, 13, dt);
+        player.vel.y -= 22 * dt;
+
+        const oldY = player.pos.y;
+        const next = player.pos.clone().addScaledVector(player.vel, dt);
+        player.grounded = false;
+        const body = boxAt(next);
+        let landing = -Infinity;
+        for (const block of colliders) {
+          if (!block.visible) continue;
+          const bounds = new THREE.Box3().setFromObject(block);
+          const horizontal = body.max.x > bounds.min.x && body.min.x < bounds.max.x &&
+            body.max.z > bounds.min.z && body.min.z < bounds.max.z;
+          if (!horizontal) continue;
+          if (player.vel.y <= 0 && oldY >= bounds.max.y - .16 && next.y <= bounds.max.y)
+            landing = Math.max(landing, bounds.max.y);
+          else if (body.intersectsBox(bounds)) {
+            next.x = player.pos.x;
+            next.z = player.pos.z;
+          }
+        }
+        if (landing > -Infinity) {
+          next.y = landing;
+          player.vel.y = 0;
+          player.grounded = true;
+        }
+        player.pos.copy(next);
+        camera.position.set(player.pos.x, player.pos.y + 1.62, player.pos.z);
+        camera.rotation.set(player.pitch, player.yaw, 0, "YXZ");
+
+        if (player.pos.y < -9) {
+          reset();
+          showScreen("fall");
+        }
+        if (!finished && player.pos.z < -23.1 && player.pos.y > 4.4) {
+          finished = true;
+          showScreen("win");
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(frame);
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    });
+  </script>
+</body>
+</html>
